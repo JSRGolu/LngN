@@ -3,6 +3,8 @@
 **LngN** (`*.lngn`) is an Ahead-of-Time (AOT) compiled systems and game-development programming language curated from first principles for **Gemini + Human co-authoring**, **effortless multi-hardware compilation**, and **gaming industry excellence**.
 
 > **Status:** Wave 1 research baselines, the locked Core v1 language specification, the 7,200-token Cold-Start Gemini prompt pack, the syntax showcase, the Stage-0 TDD compiler plan, and the master roadmap are complete and formally verified. Ready to begin Stage-0 (`lngnc0`) implementation.
+>
+> **Note:** This project is developed using **generative AI** (Gemini) alongside the human author as a personal side project, and carries no long-term support (LTS) commitment.
 
 ---
 
