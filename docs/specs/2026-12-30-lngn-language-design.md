@@ -2,7 +2,7 @@
 
 **Document ID:** `2026-12-30-lngn-language-design.md`  
 **Language:** LngN (`*.lngn`) — Core v1.0 Canonical Specification  
-**License:** GPL-3.0  
+**License:** Apache-2.0  
 **Date:** December 30, 2026  
 **Status:** Locked Wave 2 Architecture & Specification (Ready for Audit & Stage-0 Implementation)  
 **Companion Cold-Start Reference:** [`LNGN_SPEC.md`](./LNGN_SPEC.md) (strictly `<= 3,800` tokens)  

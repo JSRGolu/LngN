@@ -1,6 +1,6 @@
 # Prior Art, Memory Models & Bootstrapping Research for LngN
 
-> **Scope:** Research report #4 for the **LngN** programming language (GPL-3.0), co-authored by a human lead and Gemini (AI).
+> **Scope:** Research report #4 for the **LngN** programming language (Apache-2.0), co-authored by a human lead and Gemini (AI).
 > **North-Star Pillars:** (1) Multi-hardware compilation (CPUs, SIMD, WebAssembly, mobile/consoles, GPUs); (2) Best-in-class game industry performance & ergonomics; (3) High AI generation accuracy (Gemini) and effortless human auditability.
 > **Currency:** Verified against 2025–2026 language releases, compiler architecture shifts, and production ecosystem outcomes.
 
