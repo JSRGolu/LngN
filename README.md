@@ -127,4 +127,4 @@ Follow [`docs/plans/2026-12-30-stage0-compiler-plan.md`](docs/plans/2026-12-30-s
 
 ## License
 
-LngN is licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for full details. *(Planned Stage-3 standard-library/runtime linking exceptions for NDA console certification are tracked in Risk R09 of [`docs/plans/2026-12-30-lngn-master-roadmap.md`](docs/plans/2026-12-30-lngn-master-roadmap.md).)*
+LngN is licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE) for full details.
