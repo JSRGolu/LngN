@@ -1,0 +1,205 @@
+// LngN Core v1 Rosetta Stone - Cold-Start Idiomatic Reference
+hot module game.rosetta
+
+import std.math.{sin, cos, dot}
+import std.gpu.{workgroup_barrier}
+import std.ffi as ffi
+
+pub const MAX_BODIES: usize = 256
+pub const ACTIVE_MASK: u32 = 0x00FFu32
+pub type UnitId = Handle[Unit]
+
+// 1. Layouts: @layout(c), @tag, @copy, @soa_split, @hot_state, @snapshot
+@layout(c) @tag(u8)
+pub enum Team { Red = 0, Blue = 1 }
+
+@layout(c) @copy
+pub struct RayHit { pub dist: f32, pub team: Team, pub _pad: [u8; 3] }
+
+pub enum Command { Idle, Move(vec3), Strike { target: UnitId, dmg: f32 } }
+
+@copy
+pub struct Body {
+    @soa_split pub pos: vec3 = vec3.ZERO
+    pub vel: vec3 = vec3.ZERO
+    pub inv_mass: f32 = 1.0
+}
+
+@hot_state
+pub struct Unit {
+    pub pos: vec3 = vec3.ZERO
+    @formerly("health")
+    pub hp: f32 = 100.0
+    pub on_ko: FnHandle[fn(UnitId) / pure]
+    invariant @human_spec: self.hp >= 0.0
+}
+
+@snapshot
+pub struct MatchSnap {
+    pub tick: u32 = 0u32
+    pub scores: FixedArray[u32, 4]
+    pub bodies: soa FixedPool[Body, 256]
+    pub slab: SnapshotSlab[4096]
+    pub lead_ref: SlabRef[u32]
+}
+
+// 2. Interfaces, Generics, Effect Polymorphism & Contracts
+pub interface Damageable {
+    type Event
+    fn take_hit(mut self, dmg: f32) / pure -> Event
+        requires @human_spec: dmg >= 0.0
+}
+
+impl Damageable for Unit {
+    type Event = Command
+    fn take_hit(mut self, dmg: f32) / pure -> Command
+        ensures self.hp <= old(self.hp)
+    {
+        self.hp = max_num(0.0, self.hp - dmg)
+        if self.hp == 0.0 { return Command.Idle }
+        return Command.Move(self.pos)
+    }
+}
+
+pub fn clamp_val[T: Ordered](v: T, lo: T, hi: T) / pure -> T {
+    if v < lo { return lo }
+    if hi < v { return hi }
+    return v
+}
+
+pub fn visit_all[T, effect E](xs: Slice[T], mut f: fn(T) / E) / E {
+    for x in xs { f(x) }
+}
+
+pub fn on_unit_ko(id: UnitId) / pure { debug_trace!("ko", id.index()) }
+
+// 3. @deterministic (@fp(strict)), soa, par_for, Arena, TempList/TempSlice
+@deterministic
+pub fn step_bodies(mut bodies: soa Slice[Body], mut backing: ArenaBacking, dt: f32) / pure -> f32
+    requires @human_spec: dt > 0.0 and dt <= 0.1
+    ensures result >= 0.0 and (forall v in bodies.vel: v.x.is_finite())
+{
+    let sway = vec3.{ x: cos(dt), y: -9.81, z: sin(dt) }
+    par_for mut b in bodies {
+        let a = sway * b.inv_mass
+        b.vel = vec3.{ x: fma(a.x, dt, b.vel.x), y: fma(a.y, dt, b.vel.y), z: fma(a.z, dt, b.vel.z) }
+        b.pos += b.vel * dt
+    }
+    let mut energy = 0.0
+    arena scratch(mut backing) {
+        let mut speeds: TempList[f32] = scratch.list.[f32](MAX_BODIES)
+        arena sub(mut scratch) {
+            let mut w: TempSlice[f32] = sub.slice.[f32](4)
+            w[0] = 1.0
+        }
+        for v in bodies.vel { let _ = speeds.try_push(dot(v, v)) }
+        for_each(speeds.as_slice(), mut[energy] |s| { energy += s })
+    }
+    return energy
+}
+
+pub fn resolve_hit(mut units: Pool[Unit], id: UnitId, dmg: f32) / pure -> Option[i32]
+    requires dmg >= 0.0
+{
+    guard let Option.Some(mut u) = units.get_mut(id) else { return Option.None }
+    match u.take_hit(dmg) {
+        Command.Idle => { u.on_ko.call(id) }
+        Command.Move(p) => { debug_trace!("move", p.x) }
+        Command.Strike.{ target, dmg } => { debug_trace!("hit", target.index(), dmg) }
+    }
+    let rounded = u.hp.to_i32_checked()?
+    return Option.Some(rounded)
+}
+
+pub fn collect_active(xs: Slice[u32], mut scratch: Arena) / pure -> TempList[u32] {
+    let mut out = scratch.list.[u32](xs.len())
+    for f in xs { if (f & ACTIVE_MASK) != 0u32 { out.push(f) } }
+    return out
+}
+
+// 4. Lexical @fp(fast) & Heap Alloc (/ alloc)
+@fp(fast)
+pub fn bloom_weight(hdr: vec3, exp: f32) / pure -> f32 {
+    let mut lum = 0.0
+    @fp(fast) { lum = dot(hdr, vec3.{ x: 0.2126, y: 0.7152, z: 0.0722 }) }
+    return max_num(0.0, (lum * exp) - 1.0)
+}
+
+pub fn build_pool(mut alloc: Allocator) / alloc -> Result[Pool[Unit], StaticStr] {
+    let mut pool = Pool.[Unit].new(mut alloc)
+    let mut bodies = soa Pool.[Body].new(mut alloc)
+    let _ = bodies.insert(move Body.{ pos: vec3.ZERO, vel: vec3.ZERO, inv_mass: 1.0 })
+    arena tmp(mut alloc, 4_096) {
+        let mut buf = tmp.slice.[u32](8)
+        buf[0] = 42u32
+    }
+    let h = pool.insert(move Unit.{ hp: 100.0, on_ko: FnHandle.of(on_unit_ko) })
+    guard let Option.Some(u) = pool.get(h) else { return Result.Err("missing") }
+    let _ = u.hp.to_i32_sat()
+    return Result.Ok(move pool)
+}
+
+// 5. Unified CPU + GPU Compute Kernel & Static Pipeline
+@layout(gpu) pub struct SimParams { pub dt: f32, pub count: u32, pub _pad0: u32, pub _pad1: u32 }
+@layout(gpu) pub struct PushGain { pub gain: f32 }
+@layout(gpu) @copy pub struct ParticleGpu { pub pos_life: vec4, pub vel_mass: vec4 }
+
+@bind_group(set: 0)
+pub struct ParticleBind {
+    @binding(0) @uniform pub params: GpuRef[SimParams]
+    @binding(1) @storage(read_write) pub items: GpuSlice[ParticleGpu]
+}
+
+@gpu(compute, workgroup: [64, 1, 1])
+pub fn sim_particles(
+    @builtin(global_id) gid: uvec3,
+    @builtin(local_id) lid: uvec3,
+    @push_const pc: PushGain,
+    b: ParticleBind,
+) / gpu {
+    @workgroup let mut tile: [f32; 64] = [0.0; 64]
+    let n = b.params.count
+    let lane = lid.x & 63u32
+    if gid.x < n { tile[lane] = b.items[gid.x].pos_life.w } else { tile[lane] = 0.0 }
+    workgroup_barrier()
+    if gid.x < n {
+        let p = b.items[gid.x]
+        let nxt = p.pos_life.xyz + (p.vel_mass.xyz * (b.params.dt * pc.gain))
+        b.items[gid.x].pos_life = vec4.{ x: nxt.x, y: nxt.y, z: nxt.z, w: tile[lane] }
+        debug_trace!("gpu", gid.x)
+    }
+}
+
+pipeline ParticlePipe { compute: sim_particles, bind_groups: [ParticleBind], push_const: PushGain }
+
+// 6. C FFI (@fp_guard, Ptr/MutPtr, unsafe, @unchecked, defer)
+extern "C" {
+    @fp_guard
+    pub fn c_raycast(origin: Ptr[vec3], out_hit: MutPtr[RayHit]) / io + unsafe -> i32
+}
+
+pub fn raycast(origin: vec3, lut: Slice[f32]) / io + unsafe -> Option[RayHit] {
+    let mut hit = RayHit.{ dist: 0.0, team: Team.Red, _pad: [0u8; 3] }
+    let mut done = false
+    defer { done = true }
+    let rc = unsafe { c_raycast(ffi.ptr_of(origin), ffi.mut_ptr_of(mut hit)) }
+    let mut v = 0.0
+    if lut.len() > 0usize { @unchecked { v = lut[0usize] } }
+    let _ = (done, v)
+    if rc == 0 { return Option.Some(hit) }
+    return Option.None
+}
+
+// 7. Inline Unit Test & Property Fuzz
+test "rosetta basics" {
+    assert clamp_val.[i32](15, 0, 10) == 10, "clamp failed"
+    let mut total = 0
+    visit_all([1, 2, 3], mut[total] |n| { total += n })
+    enforce total == 6
+    enforce par_reduce(Slice.[f32].empty(), 0.0, |x| { x }, |l, r| { l + r }) == 0.0
+}
+
+fuzz "wrapping and saturating" (a: i32, b: i32) / pure {
+    enforce (a +% b) == (b +% a)
+    enforce (a +| 0) == a
+}
